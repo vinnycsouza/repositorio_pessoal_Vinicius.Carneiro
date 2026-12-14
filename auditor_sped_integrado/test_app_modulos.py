@@ -12,11 +12,11 @@ from auditor_sped_integrado.test_modulos import CHAVE_55, item_c170
 
 
 class FluxoModulosTest(unittest.TestCase):
-    def test_catalogo_tem_apenas_os_dois_modulos_ativos(self):
+    def test_catalogo_tem_os_tres_modulos_ativos(self):
         codigos = {regra.codigo for regra in REGRAS}
-        self.assertEqual(len(codigos), 6)
+        self.assertEqual(len(codigos), 7)
         self.assertEqual(MODULOS_IMPLEMENTADOS, {
-            "PISCOFINS_ICMS_ST_1125", "PISCOFINS_ICMS_69",
+            "PISCOFINS_ICMS_ST_1125", "PISCOFINS_ICMS_69", "SUBVENCOES_SPED_PRE_DIAGNOSTICO",
         })
         self.assertTrue(MODULOS_IMPLEMENTADOS <= codigos)
 
@@ -46,7 +46,7 @@ class FluxoModulosTest(unittest.TestCase):
                 {"2023-08": 2},
             )
             botoes = {botao.key: botao for botao in app.button if botao.key}
-            self.assertEqual(set(botoes), {"nova_analise", "executar_tema_1125", "executar_tema_69"})
+            self.assertEqual(set(botoes), {"nova_analise", "executar_tema_1125", "executar_tema_69", "executar_subv"})
 
             botoes["executar_tema_69"].click().run()
             self.assertFalse(app.exception)

@@ -1,5 +1,32 @@
 # Auditor SPED integrado — versão inicial
 
+## Pré-diagnóstico de subvenções (dezembro/2026)
+
+Após a pré-análise única, o catálogo oferece um bloco independente de subvenções.
+A ECF do Sysconv é obrigatória para esse bloco; ECD, EFD ICMS/IPI e
+EFD-Contribuições ampliam a cobertura. A EFD-Contribuições não é necessária
+para iniciar o pré-diagnóstico de subvenções. O módulo lê apenas abas
+relevantes em modo de leitura contínua, inclusive quando o Sysconv informa
+dimensões incorretas. Os Temas 1125 e 69 continuam independentes.
+
+O relatório `pre_diagnostico_subvencoes_sped.xlsx` traz resumo, memória de
+evidências, conferência manual, confronto por CNPJ/ano e cobertura/pendências.
+Cada evidência registra fonte, arquivo, SHA-256, aba, linha, CNPJ, competência,
+código e valor escriturado. O confronto conta sinais de EFD, ECD e ECF sem somar
+suas grandezas. O prazo operacional mantém somente competências integralmente
+dentro dos cinco anos da data de referência; o mês de corte é separado.
+Nenhum valor é classificado como crédito ou recuperação validada.
+
+Opcionalmente, pode-se carregar um CSV de de-para com `codigo;tipo;inicio;fim;descricao`.
+`inicio` e `fim` usam `AAAA-MM`. Códigos não classificados continuam como
+pendência. O mapeamento por UF depende de identificador estadual documental e
+não é aceito nesta versão. Mesmo um código classificado exige conferência do
+ato concessivo, vigência e vínculo contábil. Para 2024 em diante, conferir
+também habilitação e requisitos da Lei 14.789/2023.
+
+As descrições históricas abaixo registram etapas anteriores do projeto;
+o comportamento atual deve ser conferido no app e nos módulos independentes.
+
 > **Atualização de 22/10/2026:** o fluxo atual separa os Temas 1125 e 69 e
 > lê saídas C170/C175, com mapa de C190. Consulte
 > [ARQUITETURA_1125_69.md](ARQUITETURA_1125_69.md) para o comportamento e os

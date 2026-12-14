@@ -62,6 +62,14 @@ REGRAS = (
         "Orientações RFB sobre saldo negativo",
         "https://www.gov.br/receitafederal/pt-br/assuntos/orientacao-tributaria/restituicao-ressarcimento-reembolso-e-compensacao/creditos/sneg",
     ),
+    Regra(
+        "SUBVENCOES_SPED_PRE_DIAGNOSTICO",
+        "Subvenções e incentivos fiscais · pré-diagnóstico",
+        "Verificar ECF por período e natureza do incentivo",
+        "Indícios rastreáveis em ECF, ECD e EFD; sem crédito automático",
+        "Lei 14.789/2023 e STJ Tema 1182; verificar vigência e ato concessivo",
+        "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2023/lei/l14789.htm",
+    ),
 )
 
 
@@ -70,5 +78,6 @@ REGRAS = (
 MODULOS_IMPLEMENTADOS = frozenset({
     "PISCOFINS_ICMS_ST_1125",
     "PISCOFINS_ICMS_69",
+    "SUBVENCOES_SPED_PRE_DIAGNOSTICO",
 })
 

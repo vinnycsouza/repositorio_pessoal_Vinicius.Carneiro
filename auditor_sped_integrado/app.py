@@ -24,6 +24,7 @@ from auditor_sped_integrado.diagnostico_st import (
 )
 from auditor_sped_integrado.motor import COLUNAS as COLUNAS_TRIAGEM, TIPOS, hash_arquivo, inventariar_excel, triagem_c170
 from auditor_sped_integrado.modulo_69 import gerar_relatorio_69, levantar_tema_69
+from auditor_sped_integrado.modulo_subvencoes import gerar_relatorio_subvencoes, levantar_subvencoes, ler_depara
 from auditor_sped_integrado.premissas_icms import (
     CODIGOS_POR_UF, simular_potencial, tabela_panorama_anual,
     tabela_premissas, validar_historico_regime,
@@ -31,7 +32,7 @@ from auditor_sped_integrado.premissas_icms import (
 from auditor_sped_integrado.prazo import classificar_competencia, data_corte
 from auditor_sped_integrado.relatorio_excel import gerar_relatorio_excel, resumir_candidatos
 
-VERSAO_RESULTADO = 11
+VERSAO_RESULTADO = 12
 
 
 def limpar_resultado() -> None:
@@ -44,6 +45,15 @@ def limpar_resultado_1125() -> None:
         resultado["executado_1125"] = False
         resultado["relatorio"] = None
         resultado["erro_1125"] = None
+
+
+def limpar_resultado_subv() -> None:
+    resultado = st.session_state.get("resultado_auditoria")
+    if isinstance(resultado, dict):
+        resultado["executado_subv"] = False
+        resultado["resultado_subv"] = None
+        resultado["relatorio_subv"] = None
+        resultado["erro_subv"] = None
 
 
 def limpar_analises() -> None:
@@ -196,7 +206,7 @@ aba_entrada, aba_regras, aba_metodo = st.tabs(["Análise", "Catálogo de regras"
 
 with aba_entrada:
     st.subheader("Arquivos Excel convertidos pelo Sysconv")
-    st.write("Selecione os Excel ou informe os caminhos completos. EFD-Contribuições com C170 ou C175 permite o levantamento de ICMS-ST; ICMS/IPI completa a conciliação. ECD e ECF são opcionais no inventário.")
+    st.write("Selecione os Excel ou informe os caminhos completos. EFD-Contribuições com C170/C175 alimenta os Temas 1125 e 69; ECF permite o pré-diagnóstico independente de subvenções. ECD e ICMS/IPI ampliam a cobertura conforme o módulo.")
     entradas = {}
     for i, tipo in enumerate(TIPOS):
         modo = st.radio(
@@ -226,11 +236,16 @@ with aba_entrada:
 
     arquivo_icms = entradas["EFD ICMS/IPI"]
     arquivo_pis = entradas["EFD-Contribuições"]
+    arquivo_ecf = entradas["ECF"]
+    with st.expander("De-para opcional de ajustes estaduais · subvenções"):
+        st.caption("CSV com codigo;tipo e, se aplicável, inicio;fim;descricao. Apenas códigos informados serão classificados; o documento continua sujeito à conferência da legislação estadual.")
+        depara_upload = st.file_uploader("De-para CSV", type=["csv"], key=f"depara_subv_{geracao_analise}", on_change=limpar_resultado_subv)
+    depara_bytes = depara_upload.getvalue() if depara_upload is not None else None
     if st.button("1. Ler documentos e mostrar pré-análise", type="primary"):
         limpar_analises()
         try:
-            if arquivo_pis is None:
-                raise ValueError("Informe o Excel com EFD-Contribuições.")
+            if arquivo_pis is None and arquivo_ecf is None:
+                raise ValueError("Informe a EFD-Contribuições ou a ECF convertida pelo Sysconv.")
             if any(
                 isinstance(entrada[0], str) and caminho_windows_indisponivel(entrada[0])
                 for entrada in entradas.values() if entrada is not None
@@ -246,9 +261,9 @@ with aba_entrada:
                     progresso.concluir()
                 progresso.iniciar("Conferindo abas disponíveis")
                 abas = {item["tipo"]: set(item["abas"]) for item in inventario}
-                tem_c170 = any(nome.casefold().startswith("c170") for nome in abas["EFD-Contribuições"])
-                tem_c175 = any(nome.casefold().startswith("c175") for nome in abas["EFD-Contribuições"])
-                if not (tem_c170 or tem_c175):
+                tem_c170 = any(nome.casefold().startswith("c170") for nome in abas.get("EFD-Contribuições", ()))
+                tem_c175 = any(nome.casefold().startswith("c175") for nome in abas.get("EFD-Contribuições", ()))
+                if arquivo_pis is not None and not (tem_c170 or tem_c175) and arquivo_ecf is None:
                     raise ValueError("Nenhuma aba C170 ou C175 encontrada na EFD-Contribuições.")
                 progresso.concluir()
                 partes = []
@@ -276,7 +291,7 @@ with aba_entrada:
                         nome.casefold().startswith("c190") for nome in abas.get("EFD ICMS/IPI", ())
                     ) else []
                 )
-                vendas_previas = pd.concat(partes, ignore_index=True)
+                vendas_previas = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
                 vendas_previas.attrs.clear()
                 st.session_state["preanalise_auditoria"] = {
                     "versao": VERSAO_RESULTADO,
@@ -354,7 +369,7 @@ with aba_entrada:
             with st.expander("Ver incidência e alíquotas por competência", expanded=True):
                 st.dataframe(panorama, use_container_width=True, hide_index=True)
 
-        identificador_pis = next(item["sha256"] for item in preanalise["inventario"] if item["tipo"] == "EFD-Contribuições")[:12]
+        identificador_pis = next((item["sha256"] for item in preanalise["inventario"] if item["tipo"] == "EFD-Contribuições"), preanalise["inventario"][0]["sha256"])[:12]
         st.subheader("Contexto tributário após a leitura")
         regime = st.selectbox(
             "Regime de IRPJ/CSLL no período analisado",
@@ -401,10 +416,11 @@ with aba_entrada:
             nome.casefold().startswith(("c170", "c190"))
             for nome in abas_inventario.get("EFD ICMS/IPI", ())
         )
-        executar_1125 = executar_69 = False
+        executar_1125 = executar_69 = executar_subv = False
         colunas_blocos = st.columns(2)
         regras_ordenadas = sorted(REGRAS, key=lambda regra: (
-            {"PISCOFINS_ICMS_ST_1125": 0, "PISCOFINS_ICMS_69": 1}.get(regra.codigo, 2),
+            {"PISCOFINS_ICMS_ST_1125": 0, "PISCOFINS_ICMS_69": 1,
+             "SUBVENCOES_SPED_PRE_DIAGNOSTICO": 2}.get(regra.codigo, 3),
             regra.titulo,
         ))
         for indice, regra in enumerate(regras_ordenadas):
@@ -417,8 +433,8 @@ with aba_entrada:
                         st.caption(regra.tratamento)
                     elif regra.codigo == "PISCOFINS_ICMS_ST_1125":
                         concluido = bool(resultado_atual.get("executado_1125") and resultado_atual.get("relatorio"))
-                        st.write("Concluído" if concluido else "Falha na última execução" if resultado_atual.get("erro_1125") else "Disponível")
-                        executar_1125 = st.button("Concluir análise e gerar Excel", key="executar_tema_1125")
+                        st.write("Concluído" if concluido else "Falha na última execução" if resultado_atual.get("erro_1125") else "Disponível" if arquivo_pis else "Informe a EFD-Contribuições")
+                        executar_1125 = st.button("Concluir análise e gerar Excel", key="executar_tema_1125", disabled=arquivo_pis is None)
                         if concluido:
                             st.download_button(
                                 "Baixar relatório do Tema 1125", data=resultado_atual["relatorio"],
@@ -440,10 +456,19 @@ with aba_entrada:
                                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                 key="baixar_bloco_69",
                             )
+                    elif regra.codigo == "SUBVENCOES_SPED_PRE_DIAGNOSTICO":
+                        concluido = bool(resultado_atual.get("executado_subv") and resultado_atual.get("relatorio_subv"))
+                        st.write("Concluído" if concluido else "Falha na última execução" if resultado_atual.get("erro_subv") else "Disponível" if arquivo_ecf else "Informe a ECF")
+                        executar_subv = st.button("Gerar pré-diagnóstico em Excel", key="executar_subv", disabled=arquivo_ecf is None)
+                        if concluido:
+                            st.download_button("Baixar pré-diagnóstico de subvenções", data=resultado_atual["relatorio_subv"],
+                                               file_name="pre_diagnostico_subvencoes_sped.xlsx",
+                                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                               key="baixar_bloco_subv")
                     else:
                         st.error("Módulo sem rotina de execução configurada.")
 
-        if executar_1125 or executar_69:
+        if executar_1125 or executar_69 or executar_subv:
             try:
                 regime_efetivo = regime or "A confirmar por período"
                 historico = validar_historico_regime(historico_tabela) if executar_1125 else ()
@@ -461,12 +486,12 @@ with aba_entrada:
                                  float(pis_c175) if pd.notna(pis_c175) else None,
                                  float(cofins_c175) if pd.notna(cofins_c175) else None, item["Registro"])
                         escolhas_aliquotas[chave] = (float(pis), float(cofins))
-                titulo_modulo = "Tema 1125" if executar_1125 else "Tema 69"
+                titulo_modulo = "Tema 1125" if executar_1125 else "Tema 69" if executar_69 else "Subvenções"
                 progresso = ProgressoEtapas(titulo_modulo, 5 if executar_1125 else 3)
                 progresso.iniciar("Conferindo os arquivos da pré-análise")
                 inventario = preanalise["inventario"]
-                fontes_do_modulo = {"EFD-Contribuições"}
-                if arquivo_icms is not None:
+                fontes_do_modulo = {tipo for tipo, entrada in entradas.items() if entrada is not None} if executar_subv else {"EFD-Contribuições"}
+                if not executar_subv and arquivo_icms is not None:
                     fontes_do_modulo.add("EFD ICMS/IPI")
                 for item in inventario:
                     if item["tipo"] not in fontes_do_modulo:
@@ -487,13 +512,15 @@ with aba_entrada:
                     "candidatos_69": pd.DataFrame(), "qualidade_69": {},
                     "relatorio_69": None, "erro_1125": None, "erro_69": None,
                     "executado_1125": False, "executado_69": False,
+                    "executado_subv": False, "relatorio_subv": None, "erro_subv": None,
+                    "resultado_subv": None,
                     "data_referencia": data_referencia,
                     "recorte_prazo": preanalise.get("recorte_prazo", {}),
                 }
                 resultado.update(resultado_atual)
-                with st.spinner(f"Executando o {'Tema 1125' if executar_1125 else 'Tema 69'} e preparando o relatório..."):
+                with st.spinner(f"Executando {titulo_modulo} e preparando o relatório..."):
                     abas = {item["tipo"]: set(item["abas"]) for item in inventario}
-                    abas_pis = abas["EFD-Contribuições"]
+                    abas_pis = abas.get("EFD-Contribuições", set())
                     abas_icms = abas.get("EFD ICMS/IPI", set())
                     tem_aba_pis = lambda prefixo: any(nome.casefold().startswith(prefixo) for nome in abas_pis)
                     tem_aba_icms = lambda prefixo: any(nome.casefold().startswith(prefixo) for nome in abas_icms)
@@ -600,7 +627,22 @@ with aba_entrada:
                             "candidatos_69": candidatos_69,
                             "qualidade_69": qualidade_69, "relatorio_69": relatorio_69,
                         })
-                    resultado[f"tempos_{'1125' if executar_1125 else '69'}"] = progresso.tempos
+                    if executar_subv:
+                        erro_subv = None
+                        resultado_subv = None
+                        relatorio_subv = None
+                        try:
+                            progresso.iniciar("Lendo ECF, ECD e EFD no recorte")
+                            resultado_subv = levantar_subvencoes(entradas, inventario, data_referencia, ler_depara(depara_bytes))
+                            progresso.concluir()
+                            progresso.iniciar("Gerando memória e conferência manual")
+                            relatorio_subv = gerar_relatorio_subvencoes(resultado_subv, data_referencia)
+                            progresso.concluir()
+                        except Exception as erro:
+                            erro_subv = str(erro)
+                        resultado.update({"executado_subv": True, "erro_subv": erro_subv,
+                                          "resultado_subv": resultado_subv, "relatorio_subv": relatorio_subv})
+                    resultado[f"tempos_{'1125' if executar_1125 else '69' if executar_69 else 'subv'}"] = progresso.tempos
                     st.session_state["resultado_auditoria"] = resultado
                 st.rerun()
             except Exception as erro:
@@ -608,9 +650,9 @@ with aba_entrada:
 
     if "resultado_auditoria" in st.session_state:
         resultado = st.session_state["resultado_auditoria"]
-        candidatos = resumir_candidatos(resultado["vendas_c175"], resultado["simulacao"])
+        candidatos = resumir_candidatos(resultado["vendas_c175"], resultado["simulacao"]) if not resultado["vendas_c175"].empty else pd.DataFrame(columns=["pis_escriturado", "cofins_escriturada", "contribuicoes_sob_analise", "simulacao_pis_cofins_uf"])
         st.subheader("Resultado")
-        aba_1125, aba_69 = st.tabs(["Tema 1125 · ICMS-ST", "Tema 69 · ICMS próprio"])
+        aba_1125, aba_69, aba_subv = st.tabs(["Tema 1125 · ICMS-ST", "Tema 69 · ICMS próprio", "Subvenções · pré-diagnóstico"])
         with aba_1125:
             if not resultado.get("executado_1125"):
                 st.info("Este módulo ainda não foi concluído. Use o botão do bloco Tema 1125 acima.")
@@ -699,6 +741,24 @@ with aba_entrada:
                         file_name="relatorio_tema_69_icms_proprio.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     )
+        with aba_subv:
+            if not resultado.get("executado_subv"):
+                st.info("Use o bloco Subvenções acima após fornecer a ECF.")
+            elif resultado.get("erro_subv"):
+                st.error(f"Pré-diagnóstico não concluído: {resultado['erro_subv']}")
+            else:
+                quadro = pd.DataFrame(resultado["resultado_subv"]["evidencias"])
+                st.info("Indícios e registros escriturados para conferência. Nenhum valor é apresentado como crédito validado.")
+                st.metric("Evidências no recorte", len(quadro))
+                st.dataframe(pd.DataFrame(resultado["resultado_subv"]["confronto"]), use_container_width=True, hide_index=True)
+                if not quadro.empty:
+                    st.dataframe(quadro, use_container_width=True, hide_index=True)
+                with st.expander("Cobertura e pendências"):
+                    st.write(resultado["resultado_subv"]["faltantes"])
+                    st.write(resultado["resultado_subv"]["qualidade"])
+                st.download_button("Baixar pré-diagnóstico de subvenções", data=resultado["relatorio_subv"],
+                                   file_name="pre_diagnostico_subvencoes_sped.xlsx",
+                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 with aba_regras:
     st.write("Fontes fixadas nesta versão do programa. Cada achado informa o código da regra; a interpretação deve ser conferida conforme a competência analisada.")
