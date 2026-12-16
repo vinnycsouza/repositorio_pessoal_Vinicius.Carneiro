@@ -7,12 +7,53 @@ import unittest
 import pandas as pd
 
 from auditor_sped_integrado.diagnostico_st import (
-    diagnosticar_st_c100, diagnosticar_st_c170, diagnosticar_st_c190, diagnosticar_vendas_st_c175,
+    diagnosticar_st_c100, diagnosticar_st_c170, diagnosticar_st_c190,
+    diagnosticar_vendas_st_c170, diagnosticar_vendas_st_c175,
 )
 from auditor_sped_integrado.conferencia_nfe import ConferenciaNFe
 
 
 class DiagnosticoSTTest(unittest.TestCase):
+    def test_c170_cache_da_preanalise_preserva_valores_duplicidade_e_origem(self):
+        with TemporaryDirectory(dir=Path(__file__).resolve().parent) as pasta:
+            arquivo = Path(pasta) / "contribuicoes.xlsx"
+            base = {
+                "Mês": "Agosto", "Ano": 2023,
+                "CNPJ Estabelecimento(C010)": "10693312000181",
+                "Indicador de Operação(C100)": 1, "Situação(C100)": "00",
+                "CFOP": 5405, "CST de Pis": "01", "CST de Cofins": "01",
+                "Chave(C100)": "51230810693312000181550010000000011000000000",
+                "Numeração Sequencial": 1, "Valor Total do Produto": 100,
+                "Valor de Desconto": 0, "Base de Pis": 100,
+                "Alíquota de Pis": 1.65, "Valor de Pis": 1.65,
+                "Base de Cofins": 100, "Alíquota de Cofins": 7.6,
+                "Valor de Cofins": 7.6,
+            }
+            with pd.ExcelWriter(arquivo) as livro:
+                pd.DataFrame([base, {**base, "CFOP": 5102}]).to_excel(
+                    livro, sheet_name="C170 - Itens", index=False,
+                )
+                pd.DataFrame([base]).to_excel(
+                    livro, sheet_name="C170 - Itens--2", index=False,
+                )
+            candidatos = {}
+            diagnosticar_vendas_st_c170(arquivo, capturar_candidatos=candidatos)
+            self.assertEqual(
+                [len(item["linhas"]) for item in candidatos.values()], [1, 1],
+            )
+            with ConferenciaNFe() as conferencia:
+                direto = diagnosticar_vendas_st_c170(arquivo, coletor_nfe=conferencia)
+                notas_diretas = list(conferencia.linhas())
+            with ConferenciaNFe() as conferencia:
+                reaproveitado = diagnosticar_vendas_st_c170(
+                    arquivo, coletor_nfe=conferencia, candidatos_cache=candidatos,
+                )
+                notas_reaproveitadas = list(conferencia.linhas())
+            pd.testing.assert_frame_equal(direto, reaproveitado)
+            self.assertEqual(notas_diretas, notas_reaproveitadas)
+            self.assertEqual(direto["registros_duplicados_entre_abas"].sum(), 1)
+            self.assertEqual(direto.iloc[0]["primeira_linha_c175"], 2)
+
     def test_c190_quantifica_sem_somar_ao_c170(self):
         with TemporaryDirectory(dir=Path(__file__).resolve().parent) as pasta:
             arquivo = Path(pasta) / "icms.xlsx"

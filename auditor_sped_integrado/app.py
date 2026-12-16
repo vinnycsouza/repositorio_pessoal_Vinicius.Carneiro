@@ -32,7 +32,7 @@ from auditor_sped_integrado.premissas_icms import (
 from auditor_sped_integrado.prazo import classificar_competencia, data_corte
 from auditor_sped_integrado.relatorio_excel import gerar_relatorio_excel, resumir_candidatos
 
-VERSAO_RESULTADO = 12
+VERSAO_RESULTADO = 13
 
 
 def limpar_resultado() -> None:
@@ -89,6 +89,13 @@ class ProgressoEtapas:
         self.etapa_inicio = monotonic()
         self.barra.progress(
             self.concluidas / self.total,
+            text=self._texto(descricao),
+        )
+
+    def atualizar(self, descricao: str, fracao_etapa: float = 0.0) -> None:
+        """Mostra o andamento dentro de uma etapa longa sem reiniciar seu tempo."""
+        self.barra.progress(
+            (self.concluidas + min(max(fracao_etapa, 0.0), 1.0)) / self.total,
             text=self._texto(descricao),
         )
 
@@ -267,9 +274,16 @@ with aba_entrada:
                     raise ValueError("Nenhuma aba C170 ou C175 encontrada na EFD-Contribuições.")
                 progresso.concluir()
                 partes = []
+                c170_candidatos = {}
                 progresso.iniciar("Lendo vendas C170, quando presentes")
                 if tem_c170:
-                    partes.append(diagnosticar_vendas_st_c170(arquivo_pis[0], data_referencia=data_referencia))
+                    partes.append(diagnosticar_vendas_st_c170(
+                        arquivo_pis[0], data_referencia=data_referencia,
+                        capturar_candidatos=c170_candidatos,
+                        acompanhamento=lambda nome, indice, total: progresso.atualizar(
+                            f"Lendo C170 · aba {indice}/{total}: {nome}", (indice - 1) / total,
+                        ),
+                    ))
                 progresso.concluir()
                 progresso.iniciar("Lendo vendas C175, quando presentes")
                 if tem_c175:
@@ -286,7 +300,10 @@ with aba_entrada:
                 cobertura_icms = Counter()
                 mapa_c190 = (
                     mapear_saidas_c190(arquivo_icms[0], data_referencia=data_referencia,
-                                       cobertura_mensal=cobertura_icms)
+                                       cobertura_mensal=cobertura_icms,
+                                       acompanhamento=lambda nome, indice, total: progresso.atualizar(
+                                           f"Lendo C190 · aba {indice}/{total}: {nome}", (indice - 1) / total,
+                                       ))
                     if arquivo_icms is not None and any(
                         nome.casefold().startswith("c190") for nome in abas.get("EFD ICMS/IPI", ())
                     ) else []
@@ -297,6 +314,7 @@ with aba_entrada:
                     "versao": VERSAO_RESULTADO,
                     "inventario": inventario,
                     "vendas_c175": vendas_previas,
+                    "c170_candidatos": c170_candidatos,
                     "data_referencia": data_referencia,
                     "recorte_prazo": dict(recorte_prazo),
                     "cobertura_fontes": {
@@ -551,6 +569,7 @@ with aba_entrada:
                                         arquivo_pis[0], coletor_nfe=conferencia_nfe,
                                         aliquotas_informadas=escolhas_aliquotas,
                                         data_referencia=data_referencia,
+                                        candidatos_cache=preanalise.get("c170_candidatos"),
                                     ))
                                 if tem_aba_pis("c175"):
                                     partes.append(diagnosticar_vendas_st_c175(

@@ -15,6 +15,7 @@ import unicodedata
 
 import pandas as pd
 from openpyxl import load_workbook
+from auditor_sped_integrado.leitura_excel_rapida import iterar_linhas as iterar_linhas_rapidas
 
 from auditor_sped_integrado.motor import _cnpj, _competencia
 
@@ -108,7 +109,7 @@ def diagnosticar_st_c170(arquivo: str | Path | bytes) -> pd.DataFrame:
         for nome_c170 in abas_c170:
             aba = livro[nome_c170]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo, livro, nome_c170)
             cabecalho = next(linhas)
             mes_i, ano_i = _indice(cabecalho, "Mês"), _indice(cabecalho, "Ano")
             cnpj_i = _indice(cabecalho, "CNPJ Estabelecimento(C010)", "CNPJ Estabelecimento", "CNPJ")
@@ -411,6 +412,9 @@ def diagnosticar_vendas_st_c170(
     arquivo: str | Path | bytes, coletor_nfe=None,
     aliquotas_informadas: dict | None = None,
     data_referencia=None,
+    acompanhamento=None,
+    capturar_candidatos: dict | None = None,
+    candidatos_cache: dict | None = None,
 ) -> pd.DataFrame:
     """Lê saídas C170 tributadas, preservando item e origem para conferência.
 
@@ -420,7 +424,8 @@ def diagnosticar_vendas_st_c170(
     fonte = BytesIO(arquivo) if isinstance(arquivo, bytes) else Path(arquivo)
     livro = load_workbook(fonte, read_only=True, data_only=True)
     try:
-        abas = [nome for nome in livro.sheetnames if _slug(nome).startswith("c170")]
+        abas = (list(candidatos_cache) if candidatos_cache is not None else
+                [nome for nome in livro.sheetnames if _slug(nome).startswith("c170")])
         if not abas:
             return pd.DataFrame(columns=COLUNAS_C175)
         regimes = _regimes_0110(livro)
@@ -437,11 +442,30 @@ def diagnosticar_vendas_st_c170(
             "cofins_ok": Decimal(0), "primeira_aba": None, "primeira_linha": None,
         })
         vistos: dict[tuple[str, str, str, str], tuple] = {}
-        for nome in abas:
-            aba = livro[nome]
-            aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
-            h = next(linhas)
+        for indice_aba, nome in enumerate(abas, 1):
+            if acompanhamento is not None:
+                acompanhamento(nome, indice_aba, len(abas))
+            if candidatos_cache is None:
+                aba = livro[nome]
+                aba.reset_dimensions()
+                linhas = iterar_linhas_rapidas(arquivo, livro, nome, selecionar_colunas=lambda h: {
+                    _indice(h, "Mês"), _indice(h, "Ano"),
+                    _indice(h, "CNPJ Estabelecimento(C010)", "CNPJ Estabelecimento", "CNPJ"),
+                    _indice(h, "Indicador de Operação(C100)", "Indicador de Operação"),
+                    _indice(h, "Situação(C100)", "Situação"), _indice(h, "CFOP"),
+                    _indice(h, "CST de Pis"), _indice(h, "CST de Cofins"),
+                    _indice(h, "Chave(C100)", "Chave"), _indice(h, "Numeração Sequencial", "Item"),
+                    _indice(h, "Valor Total do Produto"), _indice(h, "Valor de Desconto"),
+                    _indice(h, "Base de Pis"), _indice(h, "Alíquota de Pis"), _indice(h, "Valor de Pis"),
+                    _indice(h, "Base de Cofins"), _indice(h, "Alíquota de Cofins"), _indice(h, "Valor de Cofins"),
+                })
+                h = next(linhas)
+                linhas_numeradas = enumerate(linhas, 2)
+                if capturar_candidatos is not None:
+                    capturar_candidatos[nome] = {"cabecalho": h, "linhas": []}
+            else:
+                h = candidatos_cache[nome]["cabecalho"]
+                linhas_numeradas = iter(candidatos_cache[nome]["linhas"])
             mes_i, ano_i = _indice(h, "Mês"), _indice(h, "Ano")
             cnpj_i = _indice(h, "CNPJ Estabelecimento(C010)", "CNPJ Estabelecimento", "CNPJ")
             op_i = _indice(h, "Indicador de Operação(C100)", "Indicador de Operação")
@@ -452,7 +476,7 @@ def diagnosticar_vendas_st_c170(
             produto_i, desc_i = _indice(h, "Valor Total do Produto"), _indice(h, "Valor de Desconto")
             bp_i, pp_i, vp_i = _indice(h, "Base de Pis"), _indice(h, "Alíquota de Pis"), _indice(h, "Valor de Pis")
             bc_i, pc_i, vc_i = _indice(h, "Base de Cofins"), _indice(h, "Alíquota de Cofins"), _indice(h, "Valor de Cofins")
-            for numero_linha, linha in enumerate(linhas, 2):
+            for numero_linha, linha in linhas_numeradas:
                 periodo = _competencia(linha[mes_i], linha[ano_i])
                 if data_referencia is not None:
                     estado_prazo = classificar_competencia(periodo, data_referencia)
@@ -474,6 +498,8 @@ def diagnosticar_vendas_st_c170(
                 cst_cof = str(linha[cst_cof_i] or "").strip().removesuffix(".0").zfill(2)
                 if cst_pis != "01" or cst_cof != "01":
                     continue
+                if capturar_candidatos is not None:
+                    capturar_candidatos[nome]["linhas"].append((numero_linha, linha))
                 periodo = _competencia(linha[mes_i], linha[ano_i])
                 cnpj = _cnpj(linha[cnpj_i])
                 if not periodo or not cnpj:
@@ -596,7 +622,7 @@ def diagnosticar_st_c190(arquivo: str | Path | bytes) -> pd.DataFrame:
         for nome in abas_c190:
             aba = livro[nome]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo, livro, nome)
             cabecalho = next(linhas)
             mes_i, ano_i = _indice(cabecalho, "Mês"), _indice(cabecalho, "Ano")
             cnpj_i = _indice(cabecalho, "CNPJ")
@@ -638,17 +664,25 @@ def diagnosticar_st_c190(arquivo: str | Path | bytes) -> pd.DataFrame:
 
 
 def mapear_saidas_c190(arquivo: str | Path | bytes, data_referencia=None,
-                       cobertura_mensal: Counter | None = None) -> list[dict]:
+                       cobertura_mensal: Counter | None = None,
+                       acompanhamento=None) -> list[dict]:
     """Mostra CFOPs de saída do C190 sem supor CST de PIS/COFINS."""
     fonte = BytesIO(arquivo) if isinstance(arquivo, bytes) else Path(arquivo)
     livro = load_workbook(fonte, read_only=True, data_only=True)
     try:
         from auditor_sped_integrado.prazo import classificar_competencia
         contagens = Counter()
-        for nome in (n for n in livro.sheetnames if _slug(n).startswith("c190")):
+        abas_c190 = [n for n in livro.sheetnames if _slug(n).startswith("c190")]
+        for indice_aba, nome in enumerate(abas_c190, 1):
+            if acompanhamento is not None:
+                acompanhamento(nome, indice_aba, len(abas_c190))
             aba = livro[nome]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo, livro, nome, selecionar_colunas=lambda h: {
+                _indice(h, "Mês"), _indice(h, "Ano"),
+                _indice(h, "Indicador de Operação(C100)", "Indicador de Operação"),
+                _indice(h, "CFOP"),
+            })
             h = next(linhas)
             mes_i, ano_i = _indice(h, "Mês"), _indice(h, "Ano")
             op_i = _indice(h, "Indicador de Operação(C100)", "Indicador de Operação")

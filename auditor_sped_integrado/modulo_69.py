@@ -14,6 +14,7 @@ import re
 
 import pandas as pd
 from openpyxl import Workbook, load_workbook
+from auditor_sped_integrado.leitura_excel_rapida import iterar_linhas as iterar_linhas_rapidas
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -96,7 +97,7 @@ def _levantar_tema_69(
         for nome in abas_icms:
             aba = livro_icms[nome]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo_icms, livro_icms, nome)
             h = next(linhas)
             indices = _indices_identidade(h)
             op_i = _indice(h, "Indicador de Operação(C100)", "Indicador de Operação")
@@ -113,7 +114,7 @@ def _levantar_tema_69(
         for nome in (n for n in livro_icms.sheetnames if _slug(n).startswith("c190")):
             aba = livro_icms[nome]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo_icms, livro_icms, nome)
             h = next(linhas)
             mes_i, ano_i = _indice(h, "Mês"), _indice(h, "Ano")
             cnpj_i = _indice(h, "CNPJ Estabelecimento(C010)", "CNPJ Estabelecimento", "CNPJ")
@@ -164,7 +165,7 @@ def _levantar_tema_69(
         for nome in abas_pis:
             aba = livro_pis[nome]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo_contribuicoes, livro_pis, nome)
             h = next(linhas)
             indices = _indices_identidade(h)
             op_i = _indice(h, "Indicador de Operação(C100)", "Indicador de Operação")

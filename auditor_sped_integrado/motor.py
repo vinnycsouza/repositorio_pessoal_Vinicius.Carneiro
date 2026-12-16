@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 import re
@@ -123,11 +124,17 @@ def _cnpj(valor: object) -> str:
 
 
 def _competencia(mes: object, ano: object) -> str:
-    nome_mes = unicodedata.normalize("NFKD", str(mes or "")).encode("ascii", "ignore").decode().lower().strip()
+    return _competencia_texto(str(mes or ""), str(ano or ""))
+
+
+@lru_cache(maxsize=8192)
+def _competencia_texto(mes: str, ano: str) -> str:
+    """Mês e ano se repetem milhões de vezes nas abas C170/C190."""
+    nome_mes = unicodedata.normalize("NFKD", mes).encode("ascii", "ignore").decode().lower().strip()
     numero_mes = _MESES.get(nome_mes)
     if numero_mes is None and nome_mes.isdigit():
         numero_mes = int(nome_mes)
-    ano_texto = str(ano or "").strip().removesuffix(".0")
+    ano_texto = ano.strip().removesuffix(".0")
     if not ano_texto.isdigit() or len(ano_texto) != 4 or not numero_mes or not 1 <= numero_mes <= 12:
         return ""
     return f"{ano_texto}-{numero_mes:02d}"

@@ -27,6 +27,28 @@ também habilitação e requisitos da Lei 14.789/2023.
 As descrições históricas abaixo registram etapas anteriores do projeto;
 o comportamento atual deve ser conferido no app e nos módulos independentes.
 
+## Leitura de C170 e C190 em arquivos grandes
+
+As rotinas de pré-análise e dos Temas 1125/69 leem C170 e C190 por XML em
+fluxo contínuo, preservando a posição de células vazias, abas divididas e a
+linha de origem. A pré-análise extrai apenas as colunas de que precisa para
+mapear CFOP/CST e candidatos, e a barra informa a aba em leitura. O leitor
+reconhece strings inline ou compartilhadas e valores numéricos; tipos de
+célula desconhecidos geram erro explícito.
+
+Os itens C170 que atendem ao filtro principal são guardados durante a
+pré-análise com sua aba e linha. O Tema 1125 reutiliza esses itens após
+conferir o hash dos arquivos, evitando uma nova leitura integral da aba para
+montar as vendas e conferir duplicidades. A barra indica a etapa e a aba,
+mas ainda não calcula a porcentagem de linhas dentro de cada aba.
+
+No arquivo de teste com sete abas C170, 100 mil linhas levaram 26,76 s com o
+leitor anterior e 15,28 s com seleção de colunas (medição local de amostra,
+não previsão para a execução completa). As primeiras 2 mil linhas de cada
+aba C170/C190 dos Excel de teste foram comparadas com `openpyxl` e coincidiram.
+O próximo teste completo deve confrontar as contagens de prazo, CFOP/CST,
+duplicidades e valores dos relatórios com o levantamento anterior.
+
 > **Atualização de 22/10/2026:** o fluxo atual separa os Temas 1125 e 69 e
 > lê saídas C170/C175, com mapa de C190. Consulte
 > [ARQUITETURA_1125_69.md](ARQUITETURA_1125_69.md) para o comportamento e os

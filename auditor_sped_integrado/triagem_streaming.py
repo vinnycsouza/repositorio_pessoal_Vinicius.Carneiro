@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 from openpyxl import load_workbook
+from auditor_sped_integrado.leitura_excel_rapida import iterar_linhas as iterar_linhas_rapidas
 
 from projeto_icms_piscofins.core.normalize import normalize_icms_items, normalize_piscofins_items
 
@@ -50,7 +51,7 @@ def _lotes_c170(arquivo, tipo: str, nome_arquivo: str):
         for nome in nomes:
             aba = livro[nome]
             aba.reset_dimensions()
-            linhas = aba.iter_rows(values_only=True)
+            linhas = iterar_linhas_rapidas(arquivo, livro, nome)
             cabecalho = next(linhas, None)
             if cabecalho is None:
                 continue
