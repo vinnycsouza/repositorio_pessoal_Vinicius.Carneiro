@@ -36,11 +36,11 @@ mapear CFOP/CST e candidatos, e a barra informa a aba em leitura. O leitor
 reconhece strings inline ou compartilhadas e valores numéricos; tipos de
 célula desconhecidos geram erro explícito.
 
-Os itens C170 que atendem ao filtro principal são guardados durante a
-pré-análise com sua aba e linha. O Tema 1125 reutiliza esses itens após
-conferir o hash dos arquivos, evitando uma nova leitura integral da aba para
-montar as vendas e conferir duplicidades. A barra indica a etapa e a aba,
-mas ainda não calcula a porcentagem de linhas dentro de cada aba.
+Para evitar crescimento da memória em planilhas muito grandes, os itens C170
+não ficam guardados na sessão entre a pré-análise e o Tema 1125. O módulo lê
+novamente o arquivo, mantendo a conferência da origem e de duplicidades. A
+barra indica a etapa e a aba, mas ainda não calcula a porcentagem de linhas
+dentro de cada aba.
 
 No arquivo de teste com sete abas C170, 100 mil linhas levaram 26,76 s com o
 leitor anterior e 15,28 s com seleção de colunas (medição local de amostra,

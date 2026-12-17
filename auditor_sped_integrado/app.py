@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict
 from datetime import date
+from importlib import reload
+from inspect import signature
 import os
 import sys
 from time import monotonic
@@ -17,11 +19,30 @@ if str(ROOT) not in sys.path:
 
 from auditor_sped_integrado.catalogo import MODULOS_IMPLEMENTADOS, REGRAS
 from auditor_sped_integrado.conferencia_nfe import ConferenciaNFe
-from auditor_sped_integrado.diagnostico_st import (
-    COLUNAS as COLUNAS_ST_C170, COLUNAS_C100, COLUNAS_C190,
-    diagnosticar_st_c100, diagnosticar_st_c170, diagnosticar_st_c190,
-    diagnosticar_vendas_st_c170, diagnosticar_vendas_st_c175, mapear_saidas_c190,
-)
+from auditor_sped_integrado import diagnostico_st as _diagnostico_st
+
+# O Streamlit pode manter o módulo importado após atualizar os arquivos no disco.
+# Recarregue apenas quando a assinatura em memória for de uma versão anterior.
+if not {"capturar_candidatos", "candidatos_cache"}.issubset(
+    signature(_diagnostico_st.diagnosticar_vendas_st_c170).parameters
+):
+    reload(_diagnostico_st)
+    if not {"capturar_candidatos", "candidatos_cache"}.issubset(
+        signature(_diagnostico_st.diagnosticar_vendas_st_c170).parameters
+    ):
+        raise RuntimeError(
+            "A leitura C170 instalada está em versão anterior à do aplicativo. "
+            "Atualize todos os arquivos do projeto e reinicie o Streamlit."
+        )
+COLUNAS_ST_C170 = _diagnostico_st.COLUNAS
+COLUNAS_C100 = _diagnostico_st.COLUNAS_C100
+COLUNAS_C190 = _diagnostico_st.COLUNAS_C190
+diagnosticar_st_c100 = _diagnostico_st.diagnosticar_st_c100
+diagnosticar_st_c170 = _diagnostico_st.diagnosticar_st_c170
+diagnosticar_st_c190 = _diagnostico_st.diagnosticar_st_c190
+diagnosticar_vendas_st_c170 = _diagnostico_st.diagnosticar_vendas_st_c170
+diagnosticar_vendas_st_c175 = _diagnostico_st.diagnosticar_vendas_st_c175
+mapear_saidas_c190 = _diagnostico_st.mapear_saidas_c190
 from auditor_sped_integrado.motor import COLUNAS as COLUNAS_TRIAGEM, TIPOS, hash_arquivo, inventariar_excel, triagem_c170
 from auditor_sped_integrado.modulo_69 import gerar_relatorio_69, levantar_tema_69
 from auditor_sped_integrado.modulo_subvencoes import gerar_relatorio_subvencoes, levantar_subvencoes, ler_depara
@@ -32,7 +53,7 @@ from auditor_sped_integrado.premissas_icms import (
 from auditor_sped_integrado.prazo import classificar_competencia, data_corte
 from auditor_sped_integrado.relatorio_excel import gerar_relatorio_excel, resumir_candidatos
 
-VERSAO_RESULTADO = 13
+VERSAO_RESULTADO = 14
 
 
 def limpar_resultado() -> None:
@@ -59,6 +80,7 @@ def limpar_resultado_subv() -> None:
 def limpar_analises() -> None:
     limpar_resultado()
     st.session_state.pop("preanalise_auditoria", None)
+    st.session_state.pop("etapa_preanalise_interrompida", None)
 
 
 def preparar_nova_analise() -> None:
@@ -87,6 +109,8 @@ class ProgressoEtapas:
     def iniciar(self, descricao: str) -> None:
         self.etapa_atual = descricao
         self.etapa_inicio = monotonic()
+        if self.titulo == "Pré-análise":
+            st.session_state["etapa_preanalise_interrompida"] = descricao
         self.barra.progress(
             self.concluidas / self.total,
             text=self._texto(descricao),
@@ -248,6 +272,13 @@ with aba_entrada:
         st.caption("CSV com codigo;tipo e, se aplicável, inicio;fim;descricao. Apenas códigos informados serão classificados; o documento continua sujeito à conferência da legislação estadual.")
         depara_upload = st.file_uploader("De-para CSV", type=["csv"], key=f"depara_subv_{geracao_analise}", on_change=limpar_resultado_subv)
     depara_bytes = depara_upload.getvalue() if depara_upload is not None else None
+    etapa_interrompida = st.session_state.get("etapa_preanalise_interrompida")
+    if etapa_interrompida:
+        st.warning(
+            f"A pré-análise anterior foi interrompida durante: {etapa_interrompida}. "
+            "Confira o terminal que executa o Streamlit para identificar a causa. "
+            "Os arquivos selecionados podem ser usados em uma nova tentativa."
+        )
     if st.button("1. Ler documentos e mostrar pré-análise", type="primary"):
         limpar_analises()
         try:
@@ -274,12 +305,10 @@ with aba_entrada:
                     raise ValueError("Nenhuma aba C170 ou C175 encontrada na EFD-Contribuições.")
                 progresso.concluir()
                 partes = []
-                c170_candidatos = {}
                 progresso.iniciar("Lendo vendas C170, quando presentes")
                 if tem_c170:
                     partes.append(diagnosticar_vendas_st_c170(
                         arquivo_pis[0], data_referencia=data_referencia,
-                        capturar_candidatos=c170_candidatos,
                         acompanhamento=lambda nome, indice, total: progresso.atualizar(
                             f"Lendo C170 · aba {indice}/{total}: {nome}", (indice - 1) / total,
                         ),
@@ -314,7 +343,6 @@ with aba_entrada:
                     "versao": VERSAO_RESULTADO,
                     "inventario": inventario,
                     "vendas_c175": vendas_previas,
-                    "c170_candidatos": c170_candidatos,
                     "data_referencia": data_referencia,
                     "recorte_prazo": dict(recorte_prazo),
                     "cobertura_fontes": {
@@ -331,8 +359,10 @@ with aba_entrada:
                 }
                 progresso.concluir()
                 st.session_state["preanalise_auditoria"]["tempos"] = progresso.tempos
+                st.session_state.pop("etapa_preanalise_interrompida", None)
             st.rerun()
         except Exception as erro:
+            st.session_state.pop("etapa_preanalise_interrompida", None)
             st.error(f"Não foi possível ler os documentos: {erro}")
 
     preanalise = st.session_state.get("preanalise_auditoria")
@@ -569,7 +599,6 @@ with aba_entrada:
                                         arquivo_pis[0], coletor_nfe=conferencia_nfe,
                                         aliquotas_informadas=escolhas_aliquotas,
                                         data_referencia=data_referencia,
-                                        candidatos_cache=preanalise.get("c170_candidatos"),
                                     ))
                                 if tem_aba_pis("c175"):
                                     partes.append(diagnosticar_vendas_st_c175(
