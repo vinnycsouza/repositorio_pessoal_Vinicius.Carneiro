@@ -237,7 +237,7 @@ aba_entrada, aba_regras, aba_metodo = st.tabs(["Análise", "Catálogo de regras"
 
 with aba_entrada:
     st.subheader("Arquivos Excel convertidos pelo Sysconv")
-    st.write("Selecione os Excel ou informe os caminhos completos. EFD-Contribuições com C170/C175 alimenta os Temas 1125 e 69; ECF permite o pré-diagnóstico independente de subvenções. ECD e ICMS/IPI ampliam a cobertura conforme o módulo.")
+    st.write("Selecione os Excel ou informe os caminhos completos. Para arquivos grandes no app local, prefira 'Informar caminho'. EFD-Contribuições com C170/C175 alimenta os Temas 1125 e 69; ECF permite o pré-diagnóstico independente de subvenções. ECD e ICMS/IPI ampliam a cobertura conforme o módulo.")
     entradas = {}
     for i, tipo in enumerate(TIPOS):
         modo = st.radio(
@@ -283,7 +283,11 @@ with aba_entrada:
         limpar_analises()
         try:
             if arquivo_pis is None and arquivo_ecf is None:
-                raise ValueError("Informe a EFD-Contribuições ou a ECF convertida pelo Sysconv.")
+                raise ValueError(
+                    "Nenhuma EFD-Contribuições ou ECF está disponível nesta execução. "
+                    "Após reiniciar o Streamlit, selecione novamente o Excel ou, no app local, "
+                    "use 'Informar caminho' e cole o endereço completo do arquivo."
+                )
             if any(
                 isinstance(entrada[0], str) and caminho_windows_indisponivel(entrada[0])
                 for entrada in entradas.values() if entrada is not None
