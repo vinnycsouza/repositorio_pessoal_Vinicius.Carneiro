@@ -66,8 +66,52 @@ class SubvencoesTest(unittest.TestCase):
         self.assertEqual(resultado["qualidade"]["prazo_anterior"], 1)
         self.assertEqual(next(r for r in resultado["evidencias"] if r["registro"] == "E111")["estado"], "Código no de-para")
         relatorio = load_workbook(BytesIO(gerar_relatorio_subvencoes(resultado, date(2026, 12, 14))), read_only=True)
-        self.assertEqual(relatorio.sheetnames, ["Resumo", "Memoria de evidencias", "Conferencia manual", "Confronto por periodo", "Cobertura e pendencias"])
+        self.assertEqual(relatorio.sheetnames, ["Resumo", "Memoria de evidencias", "Conferencia manual", "Confronto por periodo", "Conciliação mensal", "Movimentos ECD", "Cobertura e pendencias"])
         self.assertIn("nenhum crédito", str(relatorio["Resumo"]["B3"].value).lower())
+        relatorio.close()
+
+    def test_contas_candidatas_movimento_mensal_e_ecf_zero_nao_validam_credito(self):
+        cnpj = "12345678000190"
+        ecf = excel({"M300": [
+            ["Mês", "Ano", "CNPJ", "DT_FIN(M030)", "CODIGO", "DESCRICAO", "TIPO_LANCAMENTO", "VALOR"],
+            ["Dezembro", 2025, cnpj, "31032025", "29", "Subvenção", "E", 0],
+            ["Dezembro", 2025, cnpj, "31032025", "29", "Subvenção", "E", 200],
+        ]})
+        ecd = excel({
+            "I050": [["Mês", "Ano", "CNPJ", "COD_CTA", "CTA"],
+                     ["Dezembro", 2025, cnpj, "63902", "RECEITA DE AL INVESTIMENTO"]],
+            "I155": [["Mês", "Ano", "CNPJ", "DT_FIN(I150)", "COD_CTAC", "VL_DEB", "VL_CRED", "VL_SLD_FIN", "IND_DC_FIN"],
+                     ["Dezembro", 2025, cnpj, "31032025", "63902", 0, 500, 500, "C"],
+                     ["Dezembro", 2025, cnpj, "30042025", "63902", 0, 100, 600, "C"]],
+            "I355": [["Mês", "Ano", "CNPJ", "DT_RES(I350)", "COD_CTA", "VL_CTA"],
+                     ["Dezembro", 2025, cnpj, "31032025", "63902", 500]],
+        })
+        icms = excel({"E111": [["Mês", "Ano", "CNPJ", "COD_AJ_APUR", "DESCR_COMPL_AJ", "VL_AJ_APUR"],
+                                ["Março", 2025, cnpj, "AL029999", "Crédito presumido", 500]]})
+        entradas = {"ECF": (ecf, "ecf.xlsx"), "ECD": (ecd, "ecd.xlsx"), "EFD ICMS/IPI": (icms, "icms.xlsx")}
+        inventario = [inventariar_excel(valor[0], tipo, valor[1], contar_linhas=False) for tipo, valor in entradas.items()]
+        resultado = levantar_subvencoes(entradas, inventario, date(2026, 12, 14))
+        confronto = next(item for item in resultado["confronto"] if item["ano"] == 2025)
+        self.assertEqual(confronto["exclusoes_ecf_sinalizadas"], 1)
+        self.assertEqual(confronto["referencias_ecf_sem_valor"], 1)
+        self.assertEqual(confronto["meses_ecd_com_movimento"], 2)
+        marco = next(item for item in resultado["conciliacao_mensal"] if item["competencia"] == "2025-03")
+        self.assertEqual((marco["valor_e111"], marco["creditos_ecd"]), (500, 500))
+        self.assertIn("pendente", marco["estado"])
+        self.assertEqual(
+            {(item["registro"], item["competencia"], item["valor_escriturado"])
+             for item in resultado["evidencias"] if item["registro"] == "I355"},
+            {("I355", "2025-03", 500)},
+        )
+        relatorio = load_workbook(BytesIO(gerar_relatorio_subvencoes(resultado, date(2026, 12, 14))), read_only=True)
+        self.assertEqual(relatorio["Conciliação mensal"]["D2"].value, 500)
+        self.assertEqual(relatorio["Movimentos ECD"]["F2"].value, 500)
+        self.assertEqual(
+            [r[6] for r in relatorio["Conferencia manual"].values if r[3] == "M300"],
+            [200],
+        )
+        self.assertTrue(any(r[0] == "Arquivo recebido" and r[1] == "ECD" and r[2] == "ecd.xlsx"
+                            for r in relatorio["Cobertura e pendencias"].values))
         relatorio.close()
 
     def test_depara_rejeita_duplicidade(self):

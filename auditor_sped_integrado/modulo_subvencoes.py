@@ -23,6 +23,7 @@ from auditor_sped_integrado.prazo import classificar_competencia
 
 REGRA = "SUBVENCOES_SPED_PRE_DIAGNOSTICO"
 PADRAO = re.compile(r"SUBVEN|INCENTIV|PRESUMID|OUTORGAD|RESERVA", re.I)
+PADRAO_CONTA = re.compile(r"SUBVEN|INCENTIV|PRESUMID|OUTORGAD|RESERVA|RECEITA.*INVESTIMENT", re.I)
 MESES = {nome: indice for indice, nome in enumerate(
     "janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro".split(), 1
 )}
@@ -161,6 +162,13 @@ def levantar_subvencoes(entradas: dict, inventario: list[dict], referencia: date
     faltantes = []
     contagem = Counter()
     contas = defaultdict(set)
+    contas_por_ano = {}
+    movimentos_contabeis = []
+    arquivos_lidos = [
+        {"tipo": item["tipo"], "arquivo": item["arquivo"], "sha256": item["sha256"],
+         "abas_relevantes": []}
+        for item in inventario
+    ]
     ecf_regimes = defaultdict(set)
     ecf_exclusoes = defaultdict(float)
 
@@ -198,6 +206,10 @@ def levantar_subvencoes(entradas: dict, inventario: list[dict], referencia: date
         for aba, cols, linhas in _iterar_abas(entrada, prefixos):
             registro = next(p for p in prefixos if aba.casefold().startswith(p.casefold()))
             presentes.add(registro)
+            for arquivo_lido in arquivos_lidos:
+                if arquivo_lido["tipo"] == tipo:
+                    arquivo_lido["abas_relevantes"].append(aba)
+                    break
             for numero, linha in enumerate(linhas, 2):
                 if not any(_texto(v) for v in linha):
                     continue
@@ -222,34 +234,58 @@ def levantar_subvencoes(entradas: dict, inventario: list[dict], referencia: date
                             (tipo_lanc.startswith("E") and valor is not None and valor > 0)):
                         continue
                     data_fim = _celula(linha, cols, "DT_FIN(M030)")
+                    referencia_sem_valor = not valor or valor <= 0
                     adicionar(tipo, registro, aba, numero, linha, cols,
                              codigo=_celula(linha, cols, "CODIGO"),
                              descricao=(descricao + " | " + historico).strip(" |"), valor=valor,
                              natureza=f"Lançamento ECF {tipo_lanc or '?'}",
-                             estado="Indício para revisão" if PADRAO.search(descricao + " " + historico) else "Exclusão genérica",
-                             motivo="Conferir natureza e vínculo com o incentivo; M300 e M350 não são somados",
+                             estado=("Referência sem valor" if referencia_sem_valor else
+                                     "Indício para revisão" if PADRAO.search(descricao + " " + historico)
+                                     else "Exclusão genérica"),
+                             motivo=("Código/descrição com valor zero; não comprova exclusão" if referencia_sem_valor
+                                     else "Conferir natureza e vínculo com o incentivo; M300 e M350 não são somados"),
                              data_fim=data_fim)
                     if tipo_lanc.startswith("E") and PADRAO.search(descricao + " " + historico) and valor:
                         periodo, _ = _periodo(None, None, data_fim)
                         ecf_exclusoes[(registro, _texto(_celula(linha, cols, "CNPJ")), periodo)] += valor
                 elif registro == "I050":
                     descricao = _texto(_celula(linha, cols, "CTA"))
-                    if PADRAO.search(descricao):
+                    if PADRAO_CONTA.search(descricao):
                         codigo = _texto(_celula(linha, cols, "COD_CTA"))
                         cnpj = _texto(_celula(linha, cols, "CNPJ"))
+                        ano_contabil = _texto(_celula(linha, cols, "Ano")).removesuffix(".0")
                         contas[cnpj].add(codigo)
+                        contas_por_ano[(cnpj, ano_contabil, codigo)] = descricao
                         adicionar(tipo, registro, aba, numero, linha, cols, codigo=codigo,
-                                 descricao=descricao, natureza="Conta contábil",
-                                 motivo="Nome da conta sugere incentivo; conferir lançamentos e ato concessivo")
+                                 descricao=descricao, natureza="Conta contábil candidata",
+                                 motivo="Nome da conta sugere tema de investimento; vínculo com ajuste fiscal pendente")
                 elif registro in ("I155", "I355"):
                     codigo = _texto(_celula(linha, cols, "COD_CTAC", "COD_CTA"))
-                    if codigo not in contas.get(_texto(_celula(linha, cols, "CNPJ")), set()):
+                    cnpj = _texto(_celula(linha, cols, "CNPJ"))
+                    ano_contabil = _texto(_celula(linha, cols, "Ano")).removesuffix(".0")
+                    descricao_conta = contas_por_ano.get((cnpj, ano_contabil, codigo))
+                    if not descricao_conta:
                         continue
-                    valor = _numero(_celula(linha, cols, "VL_SLD_FIN", "VL_CTA_FIN"))
+                    data_contabil = _celula(linha, cols, "DT_FIN(I150)", "DT_RES(I350)", "DT_FIN(I350)")
+                    valor = _numero(_celula(linha, cols, "VL_SLD_FIN", "VL_CTA", "VL_CTA_FIN"))
                     adicionar(tipo, registro, aba, numero, linha, cols, codigo=codigo,
-                             valor=valor, natureza="Saldo de conta sinalizada",
-                             estado="Saldo para conferência", motivo="Saldo não equivale a receita nem a benefício do período",
-                             data_fim=_celula(linha, cols, "DT_FIN(I150)", "DT_FIN(I350)"))
+                             descricao=descricao_conta, valor=valor,
+                             natureza="Movimento e saldo de conta candidata" if registro == "I155" else "Resultado de conta candidata",
+                             estado="Conta para conferência", motivo="Conta candidata; saldo e movimento não equivalem ao benefício fiscal",
+                             data_fim=data_contabil)
+                    if registro == "I155":
+                        competencia, _ = _periodo(None, None, data_contabil)
+                        if (competencia and len(re.sub(r"\D", "", cnpj)) == 14
+                                and classificar_competencia(competencia, referencia) == "dentro"):
+                            movimentos_contabeis.append({
+                                "cnpj": cnpj, "competencia": competencia, "conta": codigo,
+                                "descricao": descricao_conta,
+                                "debitos": _numero(_celula(linha, cols, "VL_DEB")),
+                                "creditos": _numero(_celula(linha, cols, "VL_CRED")),
+                                "saldo_final": valor,
+                                "natureza_saldo": _texto(_celula(linha, cols, "IND_DC_FIN")),
+                                "arquivo": entrada[1], "sha256": hashes[tipo], "aba": aba, "linha": numero,
+                            })
                 elif registro in ("E111", "E115", "C197"):
                     codigo = _texto(_celula(linha, cols, "COD_AJ_APUR", "COD_INF_ADIC", "COD_AJ"))
                     descricao = _texto(_celula(linha, cols, "DESCR_COMPL_AJ", "DESCR_COMPL", "DESCR_COMPL_AJ"))
@@ -314,19 +350,55 @@ def levantar_subvencoes(entradas: dict, inventario: list[dict], referencia: date
                   if item["registro"] in ("E111", "E115", "C197")]
         contabil = [item for item in fontes.get("ECD", []) if item["registro"] == "I050"]
         exclusoes = [item for item in fontes.get("ECF", [])
-                     if item["registro"] in ("M300", "M350") and item["estado"] == "Indício para revisão"]
+                     if item["registro"] in ("M300", "M350") and item["estado"] == "Indício para revisão"
+                     and (item["valor_escriturado"] or 0) > 0
+                     and item["natureza"].endswith(" E")]
+        referencias_sem_valor = sum(
+            item["registro"] in ("M300", "M350") and item["estado"] == "Referência sem valor"
+            for item in fontes.get("ECF", [])
+        )
+        movimentos_ano = [item for item in movimentos_contabeis
+                          if item["cnpj"] == cnpj and item["competencia"].startswith(str(ano))]
         confronto.append({
             "cnpj": cnpj, "ano": ano, "periodo_legal": "2024 em diante" if ano >= 2024 else "Até 2023",
             "ajustes_icms": len(fiscal), "contas_sinalizadas": len(contabil),
             "exclusoes_ecf_sinalizadas": len(exclusoes),
+            "referencias_ecf_sem_valor": referencias_sem_valor,
+            "meses_ecd_com_movimento": len({item["competencia"] for item in movimentos_ano}),
             "documentos_f100_sinalizados": sum(item["registro"] == "F100" for item in fontes.get("EFD-Contribuições", [])),
-            "estado": "Convergência para revisão" if fiscal and contabil and exclusoes else "Evidência parcial",
+            "estado": "Fontes com movimento; vínculo pendente" if fiscal and movimentos_ano else "Evidência parcial",
             "pendencia": "Conferir ato, habilitação, natureza e vínculo; valores não somados" if ano >= 2024
                          else "Conferir espécie do benefício, requisitos e exclusões já realizadas; valores não somados",
+        })
+    fiscal_mensal = defaultdict(lambda: {"valor": 0.0, "linhas": 0})
+    for item in unicas:
+        if item["fonte"] == "EFD ICMS/IPI" and item["registro"] == "E111":
+            chave = (item["cnpj"], item["competencia"])
+            fiscal_mensal[chave]["valor"] += item["valor_escriturado"] or 0
+            fiscal_mensal[chave]["linhas"] += 1
+    contabil_mensal = defaultdict(list)
+    for item in movimentos_contabeis:
+        contabil_mensal[(item["cnpj"], item["competencia"])].append(item)
+    conciliacao_mensal = []
+    for cnpj, competencia in sorted(set(fiscal_mensal) | set(contabil_mensal)):
+        fiscal = fiscal_mensal.get((cnpj, competencia), {})
+        movimentos = contabil_mensal.get((cnpj, competencia), [])
+        conciliacao_mensal.append({
+            "cnpj": cnpj, "competencia": competencia,
+            "linhas_e111": fiscal.get("linhas", 0),
+            "valor_e111": round(fiscal.get("valor", 0.0), 2) if fiscal else None,
+            "contas_ecd": ", ".join(sorted({item["conta"] for item in movimentos})),
+            "debitos_ecd": round(sum(item["debitos"] or 0 for item in movimentos), 2) if movimentos else None,
+            "creditos_ecd": round(sum(item["creditos"] or 0 for item in movimentos), 2) if movimentos else None,
+            "estado": ("Ajuste fiscal e conta candidata; vínculo pendente" if fiscal and movimentos else
+                       "Ajuste fiscal sem movimento candidato" if fiscal else "Movimento contábil sem E111 identificado"),
         })
     return {
         "evidencias": unicas, "cobertura": dict(cobertura), "faltantes": faltantes,
         "qualidade": dict(contagem), "depara_codigos": len(depara),
+        "arquivos_lidos": arquivos_lidos,
+        "movimentos_contabeis": movimentos_contabeis,
+        "conciliacao_mensal": conciliacao_mensal,
         "regimes_ecf": {f"{k[0]}/{k[1]}": sorted(v) for k, v in ecf_regimes.items()},
         "exclusoes_identificadas": len(ecf_exclusoes),
         "confronto": confronto,
@@ -342,6 +414,8 @@ def gerar_relatorio_subvencoes(resultado: dict, referencia: date) -> bytes:
     memoria = livro.create_sheet("Memoria de evidencias")
     conferencia = livro.create_sheet("Conferencia manual")
     cruzamento = livro.create_sheet("Confronto por periodo")
+    conciliacao = livro.create_sheet("Conciliação mensal")
+    movimentos = livro.create_sheet("Movimentos ECD")
     cobertura = livro.create_sheet("Cobertura e pendencias")
     azul = PatternFill("solid", fgColor="183153")
     branco = Font(color="FFFFFF", bold=True)
@@ -367,6 +441,13 @@ def gerar_relatorio_subvencoes(resultado: dict, referencia: date) -> bytes:
     totais = Counter(item["registro"] for item in resultado["evidencias"])
     for registro, total in sorted(totais.items()):
         resumo.append([registro, total])
+    resumo.append([])
+    resumo.append([
+        "E111 escriturado sob revisão (R$)",
+        round(sum(item["valor_escriturado"] or 0 for item in resultado["evidencias"]
+                  if item["registro"] == "E111" and item["fonte"] == "EFD ICMS/IPI"), 2),
+    ])
+    resumo.append(["Interpretação", "Ajuste fiscal informado; não é crédito recuperável calculado"])
     resumo.column_dimensions["A"].width = 34
     resumo.column_dimensions["B"].width = 100
 
@@ -388,7 +469,7 @@ def gerar_relatorio_subvencoes(resultado: dict, referencia: date) -> bytes:
                           "Habilitação / referência", "Vínculo contábil", "Exclusão prévia conferida?",
                           "Natureza e regime confirmados?", "Revisor", "Observações", "Aba", "Linha"])
     for item in resultado["evidencias"]:
-        if item["estado"] == "Contexto tributário":
+        if item["estado"] in ("Contexto tributário", "Contexto de investimento", "Referência sem valor"):
             continue
         conferencia.append([item["cnpj"], item["competencia"], item["fonte"], item["registro"],
                             seguro(item["codigo"]), seguro(item["descricao"]), item["valor_escriturado"],
@@ -398,15 +479,44 @@ def gerar_relatorio_subvencoes(resultado: dict, referencia: date) -> bytes:
     conferencia.column_dimensions["O"].width = 65
 
     cabecalho(cruzamento, ["CNPJ", "Ano", "Período legal", "Ajustes ICMS",
-                          "Contas sinalizadas", "Exclusões ECF sinalizadas", "F100 sinalizados",
-                          "Estado", "Pendência"])
+                          "Contas candidatas", "Exclusões ECF positivas", "Referências ECF sem valor",
+                          "Meses ECD com movimento", "F100 sinalizados", "Estado", "Pendência"])
     for item in resultado["confronto"]:
         cruzamento.append([item[k] for k in ("cnpj", "ano", "periodo_legal", "ajustes_icms",
                             "contas_sinalizadas", "exclusoes_ecf_sinalizadas",
+                            "referencias_ecf_sem_valor", "meses_ecd_com_movimento",
                             "documentos_f100_sinalizados", "estado", "pendencia")])
-    cruzamento.column_dimensions["I"].width = 85
+    cruzamento.column_dimensions["K"].width = 85
+
+    cabecalho(conciliacao, ["CNPJ", "Competência", "Linhas E111", "E111 escriturado (R$)",
+                          "Contas candidatas ECD", "Débitos ECD (R$)", "Créditos ECD (R$)",
+                          "Estado do cruzamento"])
+    for item in resultado.get("conciliacao_mensal", []):
+        conciliacao.append([item[k] for k in (
+            "cnpj", "competencia", "linhas_e111", "valor_e111", "contas_ecd",
+            "debitos_ecd", "creditos_ecd", "estado",
+        )])
+    conciliacao.column_dimensions["E"].width = 36
+    conciliacao.column_dimensions["H"].width = 60
+
+    cabecalho(movimentos, ["CNPJ", "Competência", "Conta", "Descrição da conta",
+                        "Débitos (R$)", "Créditos (R$)", "Saldo final (R$)", "Natureza do saldo",
+                        "Arquivo", "SHA-256", "Aba", "Linha", "Situação"])
+    for item in resultado.get("movimentos_contabeis", []):
+        movimentos.append([
+            item["cnpj"], item["competencia"], seguro(item["conta"]), seguro(item["descricao"]),
+            item["debitos"], item["creditos"], item["saldo_final"], item["natureza_saldo"],
+            item["arquivo"], item["sha256"], item["aba"], item["linha"],
+            "Conta candidata; vínculo fiscal não confirmado",
+        ])
+    movimentos.column_dimensions["D"].width = 65
+    movimentos.column_dimensions["M"].width = 58
 
     cabecalho(cobertura, ["Tipo", "Detalhe", "Quantidade / estado"])
+    for item in resultado.get("arquivos_lidos", []):
+        cobertura.append(["Arquivo recebido", item["tipo"], item["arquivo"]])
+        cobertura.append(["SHA-256 do arquivo", item["tipo"], item["sha256"]])
+        cobertura.append(["Abas reconhecidas", item["tipo"], ", ".join(item["abas_relevantes"]) or "Nenhuma aba esperada"])
     for (tipo, registro), quantidade in sorted(resultado["cobertura"].items()):
         cobertura.append(["Lidas no recorte", f"{tipo} · {registro}", quantidade])
     for pendencia in resultado["faltantes"]:

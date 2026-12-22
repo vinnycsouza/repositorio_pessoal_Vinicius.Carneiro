@@ -10,12 +10,18 @@ relevantes em modo de leitura contínua, inclusive quando o Sysconv informa
 dimensões incorretas. Os Temas 1125 e 69 continuam independentes.
 
 O relatório `pre_diagnostico_subvencoes_sped.xlsx` traz resumo, memória de
-evidências, conferência manual, confronto por CNPJ/ano e cobertura/pendências.
+evidências, conferência manual, confronto por CNPJ/ano, conciliação mensal,
+movimentos ECD de contas candidatas e cobertura/pendências.
 Cada evidência registra fonte, arquivo, SHA-256, aba, linha, CNPJ, competência,
 código e valor escriturado. O confronto conta sinais de EFD, ECD e ECF sem somar
 suas grandezas. O prazo operacional mantém somente competências integralmente
 dentro dos cinco anos da data de referência; o mês de corte é separado.
-Nenhum valor é classificado como crédito ou recuperação validada.
+Nenhum valor é classificado como crédito ou recuperação validada. Ajustes E111
+e movimentos I155 aparecem lado a lado, sem soma ou vínculo automático. As
+linhas M300/M350 com valor zero são referências de código, separadas das
+exclusões positivas. A cobertura mostra nome e hash dos arquivos efetivamente
+lidos, para conferir se a ECD correta entrou na análise. O vínculo com um
+lançamento individual I200/I250 e com a documentação permanece pendente.
 
 Opcionalmente, pode-se carregar um CSV de de-para com `codigo;tipo;inicio;fim;descricao`.
 `inicio` e `fim` usam `AAAA-MM`. Códigos não classificados continuam como

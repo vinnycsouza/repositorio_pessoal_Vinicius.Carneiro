@@ -53,7 +53,8 @@ from auditor_sped_integrado.premissas_icms import (
 from auditor_sped_integrado.prazo import classificar_competencia, data_corte
 from auditor_sped_integrado.relatorio_excel import gerar_relatorio_excel, resumir_candidatos
 
-VERSAO_RESULTADO = 14
+VERSAO_RESULTADO = 15
+LIMITE_UPLOAD_LOCAL_MB = 1024
 
 
 def limpar_resultado() -> None:
@@ -249,6 +250,12 @@ with aba_entrada:
                 f"Excel {tipo}", type=["xlsx", "xlsm"], key=f"excel_{geracao_analise}_{i}",
                 on_change=limpar_analises,
             )
+            if arquivo is not None and os.name == "nt" and arquivo.size >= LIMITE_UPLOAD_LOCAL_MB * 1024 * 1024:
+                st.warning(
+                    f"Este Excel tem {arquivo.size / 1024**3:.2f} GB. "
+                    "No aplicativo local, escolha 'Informar caminho' para processá-lo "
+                    "diretamente do disco e reduzir o uso de memória."
+                )
             entradas[tipo] = (arquivo.getvalue(), arquivo.name) if arquivo is not None else None
         else:
             caminho = normalizar_caminho_informado(st.text_input(
@@ -287,6 +294,17 @@ with aba_entrada:
                     "Nenhuma EFD-Contribuições ou ECF está disponível nesta execução. "
                     "Após reiniciar o Streamlit, selecione novamente o Excel ou, no app local, "
                     "use 'Informar caminho' e cole o endereço completo do arquivo."
+                )
+            arquivos_grandes_enviados = [
+                tipo for tipo, entrada in entradas.items()
+                if entrada is not None and isinstance(entrada[0], bytes)
+                and os.name == "nt" and len(entrada[0]) >= LIMITE_UPLOAD_LOCAL_MB * 1024 * 1024
+            ]
+            if arquivos_grandes_enviados:
+                raise ValueError(
+                    "Arquivo muito grande para o envio pelo navegador no aplicativo local: "
+                    + ", ".join(arquivos_grandes_enviados)
+                    + ". Escolha 'Informar caminho' nessa entrada e cole o caminho completo do Excel."
                 )
             if any(
                 isinstance(entrada[0], str) and caminho_windows_indisponivel(entrada[0])
@@ -372,6 +390,15 @@ with aba_entrada:
     preanalise = st.session_state.get("preanalise_auditoria")
     if isinstance(preanalise, dict) and preanalise.get("versao") == VERSAO_RESULTADO:
         st.subheader("Pré-análise documental")
+        ecd_inventariada = next((item for item in preanalise["inventario"] if item["tipo"] == "ECD"), None)
+        if ecd_inventariada and not any(
+            nome.casefold().startswith(("i050", "i155", "i355"))
+            for nome in ecd_inventariada["abas"]
+        ):
+            st.warning(
+                f"A ECD selecionada ({ecd_inventariada['arquivo']}) não contém I050, I155 ou I355. "
+                "Confira se o arquivo correto foi informado antes de gerar o pré-diagnóstico de subvenções."
+            )
         if preanalise.get("tempos"):
             with st.expander("Tempo da pré-análise"):
                 st.dataframe(pd.DataFrame(preanalise["tempos"]), hide_index=True)
@@ -802,10 +829,21 @@ with aba_entrada:
                 quadro = pd.DataFrame(resultado["resultado_subv"]["evidencias"])
                 st.info("Indícios e registros escriturados para conferência. Nenhum valor é apresentado como crédito validado.")
                 st.metric("Evidências no recorte", len(quadro))
+                valor_e111 = sum(
+                    item["valor_escriturado"] or 0
+                    for item in resultado["resultado_subv"]["evidencias"]
+                    if item["fonte"] == "EFD ICMS/IPI" and item["registro"] == "E111"
+                )
+                st.metric("E111 escriturado sob revisão", moeda_br(valor_e111))
+                st.caption("Valor do ajuste fiscal informado no SPED; não é crédito recuperável calculado.")
+                st.dataframe(pd.DataFrame(resultado["resultado_subv"].get("conciliacao_mensal", [])),
+                             width="stretch", hide_index=True)
                 st.dataframe(pd.DataFrame(resultado["resultado_subv"]["confronto"]), use_container_width=True, hide_index=True)
                 if not quadro.empty:
                     st.dataframe(quadro, use_container_width=True, hide_index=True)
                 with st.expander("Cobertura e pendências"):
+                    st.dataframe(pd.DataFrame(resultado["resultado_subv"].get("arquivos_lidos", [])),
+                                 width="stretch", hide_index=True)
                     st.write(resultado["resultado_subv"]["faltantes"])
                     st.write(resultado["resultado_subv"]["qualidade"])
                 st.download_button("Baixar pré-diagnóstico de subvenções", data=resultado["relatorio_subv"],
